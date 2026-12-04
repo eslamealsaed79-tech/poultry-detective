@@ -61,7 +61,7 @@ const uniq=arr=>[...new Set(arr)];
 const pick=arr=>arr[Math.floor(Math.random()*arr.length)];
 const LESIONS=DATA.lesions,FACTS=DATA.facts,CASES=DATA.cases, TOTAL=LESIONS.length+FACTS.length+CASES.length;
 const index=new Map([...LESIONS,...FACTS,...CASES].map(x=>[x.id,x]));
-const initial=()=>({score:0,right:0,attempts:0,streak:0,best:0,seen:{},wrong:{},mastered:{},lastLayer:5});
+const initial=()=>({score:0,right:0,attempts:0,streak:0,best:0,seen:{},wrong:{},mastered:{},lastLayer:5,lastQuestionId:null,lastQuestionKey:null});
 let progress=initial();try{let p=JSON.parse(localStorage.getItem('poultryDetectiveV1'));if(p&&p.seen&&p.wrong)progress={...initial(),...p}}catch(e){}
 let mode='lesion',layer=[5,6,7].includes(progress.lastLayer)?progress.lastLayer:5,selected=null,q=null,answered=false,chosen=null,count=0,history=[],atlasPage=0,clueImage=false;
 const names={lesion:"تدريب التشخيص",reverse:"المرض إلى الإصابة",locate:"اختيار مكان الإصابة",visual:"تحدي الصور",case:"ملف حالة إكلينيكية",mixed:"اختبار شامل",wrong:"مراجعة الأخطاء",atlas:"أطلس المنهج"};
@@ -73,7 +73,24 @@ const family=(s)=>{const x=s.toLowerCase();if(x.includes('fowl cholera'))return'
 const DISEASES=uniq(LESIONS.flatMap(r=>r.causes));
 const visualKeys=new Set("wattle combpox favus beakulcer parrot nasalpox cornea greye ruffled curled helicopter broken blister omphalitis_ext ascites ventinjury ventdirty ventgleet ventprol ventparasite scalyleg cage perosis curledtoe bumble moutht2 canker diphth turkish bloodycore buttonliver yolk hemtrach trachdiph lungnod airfungal fibrinair hydro".split(" "));
 const VISUAL=LESIONS.filter(r=>visualKeys.has(r.photo));
-function take(pool){let unseen=pool.filter(x=>!progress.seen[x.id]&&!history.includes(x.id));let fresh=pool.filter(x=>!history.includes(x.id));let p=unseen.length?unseen:fresh.length?fresh:pool;return pick(p)}
+function take(pool){
+ const eligible=pool.filter(x=>x.id!==progress.lastQuestionId&&x.id!==history[history.length-1]);
+ if(!eligible.length)return null;
+ const fresh=eligible.filter(x=>!history.includes(x.id)),unseen=fresh.filter(x=>!progress.seen[x.id]);
+ if(unseen.length)return pick(unseen);
+ if(fresh.length)return pick(fresh);
+ return eligible.reduce((oldest,x)=>history.indexOf(x.id)<history.indexOf(oldest.id)?x:oldest);
+}
+function questionKey(x){return JSON.stringify(x.type==='visual'?[x.type,x.row.photo]:[x.type,x.sec,x.organ||'',x.prompt])}
+function sameQuestion(x){return x.id===progress.lastQuestionId||x.id===history[history.length-1]||questionKey(x)===progress.lastQuestionKey}
+function draw(pool,make,fallback=[]){
+ const attempt=rows=>{let remaining=[...rows];while(remaining.length){const row=take(remaining);if(!row)return false;const x=make(row);if(!sameQuestion(x)){addQ(x);return true}remaining=remaining.filter(r=>r.id!==row.id)}return false};
+ if(attempt(pool))return;
+ const primaryIds=new Set(pool.map(x=>x.id));
+ if(attempt(fallback.filter(x=>!primaryIds.has(x.id)))){toast('مفيش سؤال مختلف للعضو الحالي، انتقلنا لعضو تاني في نفس السكشن.');return}
+ if(!q)renderAll();
+ toast('مفيش سؤال مختلف متاح في النمط الحالي. اختار عضو أو نمط تاني.');
+}
 function distractors(row,correct){let same=LESIONS.filter(x=>x.organ===row.organ&&x.sec===row.sec).flatMap(x=>x.causes);let all=shuffle(uniq([...shuffle(same),...shuffle(DISEASES)])); // same-organ candidates get priority below
  const excluded=new Set(row.causes.map(family));const seen=new Set([family(correct)]);let out=[];
  for(const x of [...shuffle(uniq(same)),...all]){const f=family(x);if(excluded.has(f)||seen.has(f)||x===correct||x==="Normal appearance"&&correct!=="Normal appearance")continue;seen.add(f);out.push(x);if(out.length===3)break}
@@ -93,20 +110,23 @@ function makeLesion(row,type){
 }
 function makeFact(f){return {id:f.id,type:'fact',sec:f.sec,title:'سؤال نظري',prompt:f.question,sub:'اختار الإجابة الصحيحة حسب السكشن.',answer:f.answer,options:shuffle([f.answer,...f.wrong]),why:f.why}}
 function makeCase(c){return {id:c.id,type:'case',sec:c.secs[c.secs.length-1],secs:c.secs,title:c.title,prompt:c.question,sub:'اجمع الأدلة في الأعضاء المختلفة، واختار التشخيص الأكثر توافقًا.',answer:c.answer,options:shuffle([c.answer,...c.wrong]),why:c.why,organs:c.organs}}
-function addQ(x){q=x;answered=false;chosen=null;clueImage=false;count++;history.push(q.id);history=history.slice(-45); if(q.type!=='case'){layer=q.sec;selected=q.type==='locate'?null:q.organ||null}else{selected=null;layer=q.sec}progress.lastLayer=layer;save();renderAll();if(innerWidth<800&&mode==='locate')setTimeout(()=>document.querySelector('.map-panel')?.scrollIntoView({behavior:'smooth',block:'start'}),10)}
-function next(){if(mode==='wrong'){let pool=Object.keys(progress.wrong).map(k=>index.get(k)).filter(Boolean);if(!pool.length){q=null;answered=false;renderAll();return} let x=take(pool);addQ(x.lesion?makeLesion(x,'lesion'):x.organs?makeCase(x):makeFact(x));return}
- if(mode==='mixed'){let pool=[...LESIONS,...FACTS,...CASES];const x=take(pool);addQ(x.lesion?makeLesion(x,Math.random()<.24?'reverse':Math.random()<.19?'locate':'lesion'):x.organs?makeCase(x):makeFact(x));return}
- if(mode==='case'){addQ(makeCase(take(CASES)));return}
- if(mode==='visual'){let pool=VISUAL.filter(r=>r.sec===layer&&(!selected||r.organ===selected));if(!pool.length)pool=VISUAL.filter(r=>r.sec===layer);if(!pool.length)pool=VISUAL;addQ(makeLesion(take(pool),'visual'));return}
- let pool=LESIONS.filter(l=>l.sec===layer&&(mode==='locate'||!selected||l.organ===selected));
- if(mode==='locate')pool=pool.filter(x=>x.causes[0]!=='Normal appearance');
- if(!pool.length)pool=LESIONS.filter(l=>l.sec===layer);
- addQ(makeLesion(take(pool),mode));
+function addQ(x){q=x;answered=false;chosen=null;clueImage=false;count++;history=history.filter(id=>id!==q.id);history.push(q.id);progress.lastQuestionId=q.id;progress.lastQuestionKey=questionKey(q); if(q.type!=='case'){layer=q.sec;selected=q.type==='locate'?null:q.organ||null}else{selected=null;layer=q.sec}progress.lastLayer=layer;save();renderAll();if(innerWidth<800&&mode==='locate')setTimeout(()=>document.querySelector('.map-panel')?.scrollIntoView({behavior:'smooth',block:'start'}),10)}
+function next(){
+ const standard=x=>x.lesion?makeLesion(x,'lesion'):x.organs?makeCase(x):makeFact(x);
+ if(mode==='wrong'){let pool=Object.keys(progress.wrong).map(k=>index.get(k)).filter(Boolean);if(!pool.length){q=null;answered=false;renderAll();return}draw(pool,standard);return}
+ if(mode==='mixed'){draw([...LESIONS,...FACTS,...CASES],x=>x.lesion?makeLesion(x,Math.random()<.24?'reverse':Math.random()<.19?'locate':'lesion'):x.organs?makeCase(x):makeFact(x));return}
+ if(mode==='case'){draw(CASES,makeCase);return}
+ if(mode==='visual'){let section=VISUAL.filter(r=>r.sec===layer);let pool=section.filter(r=>!selected||r.organ===selected);if(!section.length)section=VISUAL;if(!pool.length)pool=section;draw(pool,r=>makeLesion(r,'visual'),section);return}
+ let section=LESIONS.filter(l=>l.sec===layer);
+ if(mode==='locate')section=section.filter(x=>x.causes[0]!=='Normal appearance');
+ let pool=section.filter(l=>mode==='locate'||!selected||l.organ===selected);
+ if(!pool.length)pool=section;
+ draw(pool,r=>makeLesion(r,mode),section);
 }
-function chooseMode(m){mode=m; q=null;answered=false;chosen=null;selected=null;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));$('game').style.display=m==='atlas'?'none':'grid';$('atlas').classList.toggle('visible',m==='atlas');
+function chooseMode(m,auto=true){mode=m; q=null;answered=false;chosen=null;selected=null;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));$('game').style.display=m==='atlas'?'none':'grid';$('atlas').classList.toggle('visible',m==='atlas');
  if(m==='atlas'){atlasPage=0;renderAtlas();return}
  if(m==='wrong'&&!Object.keys(progress.wrong).filter(k=>index.has(k)).length){renderAll();return}
- if(m==='lesion'||m==='reverse'){renderAll();return}
+ if(!auto||m==='lesion'||m==='reverse'){renderAll();return}
  next()
 }
 function setLayer(s){if(q?.type==='locate'&&!answered){toast('حدد العضو من الطبقة الخاصة بالسؤال الأول.');return}layer=s;progress.lastLayer=layer;selected=null;save();
@@ -131,7 +151,7 @@ function answer(v){if(!q||answered)return;answered=true;chosen=v;let ok=v===q.an
 function toast(t){$('toast').textContent=t;$('toast').classList.add('show');clearTimeout(window.tt);window.tt=setTimeout(()=>$('toast').classList.remove('show'),2300)}
 function photoHTML(row){const im=DATA.photos[row?.photo];if(!im)return ''; return '<div class="photo"><img src="'+im.src+'" alt="صورة تعليمية مرتبطة بالإصابة" loading="lazy"><div class="photo-caption">صورة أو رسم توضيحي من الشرح السابق (صفحة '+im.page+' من نسخة الشات المطبوعة). مثال للتعلم؛ الصورة وحدها لا تكفي للتشخيص.</div></div>'}
 function renderQuestion(){ $('modeLabel').textContent=names[mode];$('questionSec').textContent=q?.secs?'SEC '+q.secs.join(' + '):'SEC '+(q?.sec||layer);$('questionNumber').textContent=q?'Q '+String(count).padStart(3,'0'):'LAB READY';
- if(!q){let empty=mode==='wrong';$('qbody').innerHTML='<p class="qtitle">'+(empty?'ممتاز!':'دور على الدليل')+'</p><h2 class="qprompt">'+(empty?'مفيش أخطاء معلقة دلوقتي.':'ابدأ من أي عضو في الفرخة')+'</h2><p class="qsub">'+(empty?'لو غلطت في سؤال، هيتسجل هنا تلقائيًا علشان تراجعه.':'اختار طبقة الفحص واضغط إحدى النقط أو اسم العضو، وهتظهر لك إصابة من المنهج.')+'</p><div class="tour"><p><b>٣ سكاشن · '+LESIONS.length+' علامة · '+FACTS.length+' سؤال نظري · '+CASES.length+' حالة.</b></p><p>كل إجابة هتديك شرح مختصر وأسباب الإصابة المذكورة، والصور المتاحة من الشرح السابق.</p><p>التقدم بيتسجل حتى لو قفلت الملف.</p></div>';$('qactions').innerHTML='<button class="primary" id="startQ">'+(empty?'اختبار شامل':'سؤال عشوائي من السكشن')+'</button><button class="secondary" id="goAtlas">افتح الأطلس</button>';$('startQ').onclick=()=>empty?chooseMode('mixed'):next();$('goAtlas').onclick=()=>chooseMode('atlas');return}
+ if(!q){let empty=mode==='wrong',pending=empty&&Object.keys(progress.wrong).some(k=>index.has(k));$('qbody').innerHTML='<p class="qtitle">'+(pending?'مراجعة الأخطاء':empty?'ممتاز!':'دور على الدليل')+'</p><h2 class="qprompt">'+(pending?'مفيش سؤال مختلف متاح دلوقتي.':empty?'مفيش أخطاء معلقة دلوقتي.':'ابدأ من أي عضو في الفرخة')+'</h2><p class="qsub">'+(pending?'راجع سؤال مختلف في نمط تاني، وبعدها ارجع لمراجعة الأخطاء.':empty?'لو غلطت في سؤال، هيتسجل هنا تلقائيًا علشان تراجعه.':'اختار طبقة الفحص واضغط إحدى النقط أو اسم العضو، وهتظهر لك إصابة من المنهج.')+'</p><div class="tour"><p><b>٣ سكاشن · '+LESIONS.length+' علامة · '+FACTS.length+' سؤال نظري · '+CASES.length+' حالة.</b></p><p>كل إجابة هتديك شرح مختصر وأسباب الإصابة المذكورة، والصور المتاحة من الشرح السابق.</p><p>التقدم بيتسجل حتى لو قفلت الملف.</p></div>';$('qactions').innerHTML='<button class="primary" id="startQ">'+(empty?'اختبار شامل':'سؤال عشوائي من السكشن')+'</button><button class="secondary" id="goAtlas">افتح الأطلس</button>';$('startQ').onclick=()=>empty?chooseMode('mixed'):next();$('goAtlas').onclick=()=>chooseMode('atlas');return}
  const label=q.type==='case'?'ملف حالة · الأدلة باللون الذهبي':q.type==='locate'?'اختيار على الرسم':q.type==='fact'?'معلومات المنهج':'علامة مرضية';
  let clue='';
  if(q.organs){clue='<div class="clues">'+q.organs.map(o=>'<span class="clue">'+h(organName(o))+'</span>').join('')+'</div>'}
@@ -272,7 +292,7 @@ function renderAtlas(){
  $('atlasList').innerHTML=arr.slice(atlasPage*per,(atlasPage+1)*per).map(x=>{
   let sec=x.sec||x.secs.join(' + '),label=x.lesion?organName(x.organ,x.sec)+' · '+enName(x.organ,x.sec):x.organs?'ملف حالة':'سؤال نظري',title=x.lesion||x.title||x.question,answers=x.causes||[x.answer];return '<details class="atlas-item"><summary><div class="organ-tag">SEC '+sec+' · '+h(label)+'</div><h3>'+bdi(title)+'</h3><div>'+answers.slice(0,3).map(a=>'<span class="cause">'+h(a)+'</span>').join(' ')+(answers.length>3?'<span class="tiny"> +'+(answers.length-3)+'</span>':'')+'</div></summary><div class="details">'+(x.question?'<p>'+bdi(x.question)+'</p>':'')+'<div class="cause-list">'+answers.map(a=>'<span class="cause">'+h(a)+'</span>').join(' ')+'</div><p>'+bdi(x.why)+'</p>'+photoHTML(x)+'<button class="test-link" data-test="'+x.id+'">اختبرني في النقطة دي</button></div></details>'
  }).join('');
- $('atlasList').querySelectorAll('[data-test]').forEach(b=>b.onclick=e=>{e.preventDefault();let x=index.get(b.dataset.test);chooseMode(x.lesion?'lesion':x.organs?'case':'mixed');addQ(x.lesion?makeLesion(x,'lesion'):x.organs?makeCase(x):makeFact(x));$('quiz').scrollIntoView({behavior:'smooth',block:'start'})});
+ $('atlasList').querySelectorAll('[data-test]').forEach(b=>b.onclick=e=>{e.preventDefault();let x=index.get(b.dataset.test);const target=x.lesion?makeLesion(x,'lesion'):x.organs?makeCase(x):makeFact(x);if(sameQuestion(target)){toast('ده آخر سؤال ظهر لك. اختار نقطة تانية الأول.');return}chooseMode(x.lesion?'lesion':x.organs?'case':'mixed',false);addQ(target);$('quiz').scrollIntoView({behavior:'smooth',block:'start'})});
  $('pager').innerHTML='<button class="secondary" id="prevPage" '+(atlasPage===0?'disabled':'')+'>السابق</button><span>صفحة '+(atlasPage+1)+' من '+pages+'</span><button class="secondary" id="nextPage" '+(atlasPage===pages-1?'disabled':'')+'>التالي</button>';$('prevPage').onclick=()=>{if(atlasPage>0){atlasPage--;renderAtlas()}};$('nextPage').onclick=()=>{if(atlasPage<pages-1){atlasPage++;renderAtlas();$('atlas').scrollIntoView({behavior:'smooth',block:'start'})}};
 }
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>chooseMode(b.dataset.mode));document.querySelectorAll('[data-layer]').forEach(b=>b.onclick=()=>setLayer(Number(b.dataset.layer)));
